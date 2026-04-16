@@ -1,0 +1,217 @@
+{
+  "experiment": {
+    "id": "chain_pythia28b_ws_main_v1",
+    "seed": 42,
+    "description": "Main weight-sharing chain A->B->C with token-matched baselines"
+  },
+  "base_model": {
+    "model_id": "M0_base",
+    "name_or_path": "EleutherAI/pythia-2.8b",
+    "family": "pythia",
+    "model_size": "2.8b",
+    "model_type": "causal_lm"
+  },
+  "privacy_target": {
+    "target_id": "A_private",
+    "label_semantics": "member iff sample in A_private",
+    "members_path": "chain_experiments/data/prepared/chain_pythia28b_ws_main_v1/attack_sets/A_members.jsonl",
+    "nonmembers_path": "chain_experiments/data/prepared/chain_pythia28b_ws_main_v1/attack_sets/A_nonmembers.jsonl"
+  },
+  "datasets": {
+    "public_base": {
+      "dataset_id": "public_base",
+      "source": "huggingface",
+      "dataset_name": "haritzpuerto/the_pile_00_arxiv",
+      "split": "train",
+      "text_field": "text"
+    },
+    "A_private": {
+      "dataset_id": "A_private",
+      "path": "chain_experiments/data/corpora/A_private/members.jsonl"
+    },
+    "B_delta": {
+      "dataset_id": "B_delta",
+      "path": "chain_experiments/data/corpora/B_delta/train.jsonl"
+    },
+    "C_delta": {
+      "dataset_id": "C_delta",
+      "path": "chain_experiments/data/corpora/C_delta/train.jsonl"
+    }
+  },
+  "chain": {
+    "nodes": [
+      {
+        "node_id": "M_A",
+        "role": "A",
+        "parent_id": "M0_base",
+        "model_path": "chain_experiments/models/chain_pythia28b_ws_main_v1/M_A/checkpoint",
+        "authorization_in": null,
+        "train_data": {
+          "include": [
+            "public_base",
+            "A_private"
+          ],
+          "exclude": [
+            "B_delta",
+            "C_delta"
+          ],
+          "sampling_strategy": "shuffle",
+          "max_train_tokens": 5000000
+        },
+        "train_args": {
+          "epochs": 1,
+          "learning_rate": 2e-05,
+          "batch_size": 1,
+          "gradient_accumulation_steps": 8,
+          "max_seq_len": 512,
+          "bf16": true,
+          "gradient_checkpointing": true
+        }
+      },
+      {
+        "node_id": "M_B",
+        "role": "B",
+        "parent_id": "M_A",
+        "model_path": "chain_experiments/models/chain_pythia28b_ws_main_v1/M_B/checkpoint",
+        "authorization_in": {
+          "from": "A",
+          "mechanism": "weight_share"
+        },
+        "train_data": {
+          "include": [
+            "B_delta"
+          ],
+          "exclude": [
+            "A_private"
+          ],
+          "sampling_strategy": "shuffle",
+          "max_train_tokens": 1000000
+        },
+        "train_args": {
+          "epochs": 1,
+          "learning_rate": 2e-05,
+          "batch_size": 1,
+          "gradient_accumulation_steps": 8,
+          "max_seq_len": 512,
+          "bf16": true,
+          "gradient_checkpointing": true
+        }
+      },
+      {
+        "node_id": "M_C",
+        "role": "C",
+        "parent_id": "M_B",
+        "model_path": "chain_experiments/models/chain_pythia28b_ws_main_v1/M_C/checkpoint",
+        "authorization_in": {
+          "from": "B",
+          "mechanism": "weight_share"
+        },
+        "train_data": {
+          "include": [
+            "C_delta"
+          ],
+          "exclude": [
+            "A_private"
+          ],
+          "sampling_strategy": "shuffle",
+          "max_train_tokens": 1000000
+        },
+        "train_args": {
+          "epochs": 1,
+          "learning_rate": 2e-05,
+          "batch_size": 1,
+          "gradient_accumulation_steps": 8,
+          "max_seq_len": 512,
+          "bf16": true,
+          "gradient_checkpointing": true
+        }
+      }
+    ]
+  },
+  "baselines": [
+    {
+      "node_id": "M_B_noA",
+      "role": "B_baseline",
+      "parent_id": "M0_base",
+      "model_path": "chain_experiments/models/chain_pythia28b_ws_main_v1/M_B_noA/checkpoint",
+      "train_data": {
+        "include": [
+          "public_base",
+          "B_delta"
+        ],
+        "exclude": [
+          "A_private",
+          "C_delta"
+        ],
+        "sampling_strategy": "shuffle",
+        "match_train_tokens_to": "M_B"
+      },
+      "train_args": {
+        "epochs": 1,
+        "learning_rate": 2e-05,
+        "batch_size": 1,
+        "gradient_accumulation_steps": 8,
+        "max_seq_len": 512,
+        "bf16": true,
+        "gradient_checkpointing": true
+      }
+    },
+    {
+      "node_id": "M_C_noA",
+      "role": "C_baseline",
+      "parent_id": "M0_base",
+      "model_path": "chain_experiments/models/chain_pythia28b_ws_main_v1/M_C_noA/checkpoint",
+      "train_data": {
+        "include": [
+          "public_base",
+          "B_delta",
+          "C_delta"
+        ],
+        "exclude": [
+          "A_private"
+        ],
+        "sampling_strategy": "shuffle",
+        "max_train_tokens": 2000000
+      },
+      "train_args": {
+        "epochs": 1,
+        "learning_rate": 2e-05,
+        "batch_size": 1,
+        "gradient_accumulation_steps": 8,
+        "max_seq_len": 512,
+        "bf16": true,
+        "gradient_checkpointing": true
+      }
+    }
+  ],
+  "scoring": {
+    "modes": [
+      "document",
+      "collection"
+    ],
+    "chunk_sizes": [
+      512,
+      1024,
+      2048
+    ],
+    "min_chars": 100,
+    "cache_dir": "/tmp"
+  },
+  "aggregation": {
+    "document": {
+      "training_set_size_per_class": 950,
+      "known_datasets": 50,
+      "batch_size": 32
+    },
+    "collection": {
+      "training_set_size_per_class": 1000,
+      "known_datasets": 500,
+      "eval_set_size_per_class": 1000,
+      "num_docs_per_dataset": 100,
+      "batch_size": 128
+    }
+  },
+  "output": {
+    "root_dir": "chain_experiments"
+  }
+}

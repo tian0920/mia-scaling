@@ -14,6 +14,14 @@ from datasets import concatenate_datasets, load_dataset
 from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from scripts.device_utils import (
+    empty_cuda_cache,
+    get_model_dtype,
+    get_model_input_device,
+    log_cuda_status,
+    move_batch_to_device,
+)
+
 '''
 This script uses the first paragraph of 2048 tokens from each document in the collection to compute the MIA scores.
 '''
@@ -24,8 +32,7 @@ def calculatePerplexity(sentence, model, tokenizer):
     exp(loss)
     """
     encodings = tokenizer(sentence, return_tensors='pt', truncation=True, max_length=2048)
-    if model.device.type == "cuda":
-        encodings = {k: v.cuda() for k, v in encodings.items()}
+    encodings = move_batch_to_device(encodings, get_model_input_device(model))
     with torch.no_grad():
         outputs = model(**encodings, labels=encodings['input_ids'])
     loss, logits = outputs[:2]
@@ -92,7 +99,8 @@ if __name__ == "__main__":
     args = parse_args()
     random.seed(args.seed)
     # %%
-    model1 = AutoModelForCausalLM.from_pretrained(args.model_name, return_dict=True, device_map='auto', torch_dtype=torch.bfloat16, cache_dir=args.cache_dir)
+    log_cuda_status("precompute_collection_mia_scores")
+    model1 = AutoModelForCausalLM.from_pretrained(args.model_name, return_dict=True, device_map='auto', torch_dtype=get_model_dtype(), cache_dir=args.cache_dir)
     model1.eval()
     tokenizer1 = AutoTokenizer.from_pretrained(args.model_name)
 
@@ -114,7 +122,7 @@ if __name__ == "__main__":
     for text in tqdm(members['text']):
         mia_features = inference(model1, tokenizer1, text)
         data_points_members.append({'pred': mia_features, 'label': 1})
-        torch.cuda.empty_cache()
+        empty_cuda_cache()
 
     with open(os.path.join(args.output_path, "mia_members.jsonl"), "w") as f:
         for dp in data_points_members:
@@ -124,7 +132,7 @@ if __name__ == "__main__":
     for text in tqdm(nonmembers['text']):
         mia_features = inference(model1, tokenizer1, text)
         data_points_nonmembers.append({'pred': mia_features, 'label': 0})
-        torch.cuda.empty_cache()
+        empty_cuda_cache()
 
     with open(os.path.join(args.output_path, "mia_nonmembers.jsonl"), "w") as f:
         for dp in data_points_nonmembers:

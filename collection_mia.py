@@ -19,6 +19,8 @@ from sklearn.metrics import (classification_report, roc_auc_score,
 from torch.utils.data import DataLoader, TensorDataset
 from tqdm import tqdm
 
+from scripts.device_utils import get_torch_device, log_cuda_status, seed_cuda
+
 
 def combinations(list_items, num_combinations, num_groups):
     list_items_idx = list(range(len(list_items)))
@@ -60,7 +62,7 @@ def process_combination_mia_features(list_combinations_mia_features):
         
     return np.array(features)
 
-def train_model(model, train_loader, criterion, optimizer, num_epochs=100):
+def train_model(model, train_loader, criterion, optimizer, num_epochs=100, device=None):
     """
     Train the model using the training set.
 
@@ -74,10 +76,11 @@ def train_model(model, train_loader, criterion, optimizer, num_epochs=100):
     Returns:
     None
     """
+    device = device or get_torch_device()
     model.train()
     for epoch in range(num_epochs):
         for inputs, labels in train_loader:
-            inputs, labels = inputs.to('cuda'), labels.to('cuda')
+            inputs, labels = inputs.to(device), labels.to(device)
             outputs = model(inputs).squeeze(1)  # Squeeze the output to match the shape of labels
             loss = criterion(outputs, labels.float())  # Convert labels to float
             
@@ -89,7 +92,8 @@ def train_model(model, train_loader, criterion, optimizer, num_epochs=100):
 
     
 
-def evaluate_model(model, eval_loader, threshold=0):
+def evaluate_model(model, eval_loader, threshold=0, device=None):
+    device = device or get_torch_device()
     model.eval()
     list_raw_scores = []
     list_labels = []
@@ -97,7 +101,7 @@ def evaluate_model(model, eval_loader, threshold=0):
         correct = 0
         total = 0
         for inputs, labels in eval_loader:
-            inputs, labels = inputs.to('cuda'), labels.to('cuda')
+            inputs, labels = inputs.to(device), labels.to(device)
             outputs = model(inputs)
             predicted = (outputs.squeeze() > threshold).float()  # Apply threshold to get binary predictions
             try:
@@ -129,13 +133,14 @@ def get_tpr_fpr(list_predictions, list_labels):
     tpr = tp / (tp + fn)*100
     return tpr, fpr
 
-def get_raw_predictions(model, data_point):
+def get_raw_predictions(model, data_point, device=None):
     '''
     A data point is a set of docs/chunks, so a tensor of k x num_features
     '''
     model.eval()
+    device = device or get_torch_device()
     with torch.no_grad():
-        outputs = model(torch.Tensor(data_point).to('cuda'))            
+        outputs = model(torch.Tensor(data_point).to(device))
         return outputs.squeeze().detach().cpu().numpy()
 
 
@@ -167,6 +172,7 @@ def compute_auc(list_pvalues, list_labels, plot=False):
     return auc_score
 
 def run_dataset_inference_pvalues(args, num_docs_per_dataset, known_datasets):
+    device = getattr(args, "device", None) or get_torch_device()
     with open(os.path.join(args.mia_path, "mia_members.jsonl")) as f:
         mia_members = f.readlines()
         mia_members = [json.loads(x) for x in mia_members]
@@ -268,7 +274,7 @@ def run_dataset_inference_pvalues(args, num_docs_per_dataset, known_datasets):
     hidden_size = input_size // 2
     output_size = 1  # membership score
 
-    model = nn.Linear(input_size, 1).to('cuda')
+    model = nn.Linear(input_size, 1).to(device)
 
     # %%
     # Step 4: Define the loss function and optimizer
@@ -279,7 +285,7 @@ def run_dataset_inference_pvalues(args, num_docs_per_dataset, known_datasets):
     
 
     # %%
-    train_model(model, train_loader, criterion, optimizer, num_epochs=100)
+    train_model(model, train_loader, criterion, optimizer, num_epochs=100, device=device)
 
     # %%
     # Chunk-level Evaluation
@@ -294,14 +300,14 @@ def run_dataset_inference_pvalues(args, num_docs_per_dataset, known_datasets):
     chunk_level_dataset = TensorDataset(chunk_eval_set, chunk_eval_labels)
     chunk_level_loader = DataLoader(chunk_level_dataset, batch_size=args.batch_size, shuffle=False)
 
-    _, chunk_level_auc = evaluate_model(model, chunk_level_loader, threshold=0)
+    _, chunk_level_auc = evaluate_model(model, chunk_level_loader, threshold=0, device=device)
 
 
 
     # %%
     list_mia_distribution = []
     for data_point in eval_members_datasets:
-        list_mia_distribution.append(get_raw_predictions(model, data_point))
+        list_mia_distribution.append(get_raw_predictions(model, data_point, device=device))
 
 
     # %%
@@ -311,7 +317,7 @@ def run_dataset_inference_pvalues(args, num_docs_per_dataset, known_datasets):
 
     known_non_members_distribution = []
     for data_point in known_non_members:
-        known_non_members_distribution.append(get_raw_predictions(model, data_point))
+        known_non_members_distribution.append(get_raw_predictions(model, data_point, device=device))
 
     # %%
 
@@ -330,7 +336,7 @@ def run_dataset_inference_pvalues(args, num_docs_per_dataset, known_datasets):
 
     list_mia_distribution = []
     for data_point in eval_members_datasets:
-        list_mia_distribution.append(get_raw_predictions(model, data_point))
+        list_mia_distribution.append(get_raw_predictions(model, data_point, device=device))
 
 
     for dataset_distr in list_mia_distribution:
@@ -347,7 +353,7 @@ def run_dataset_inference_pvalues(args, num_docs_per_dataset, known_datasets):
 
     list_mia_distribution = []
     for data_point in eval_non_members_datasets:
-        list_mia_distribution.append(get_raw_predictions(model, data_point))
+        list_mia_distribution.append(get_raw_predictions(model, data_point, device=device))
 
 
     for dataset_distr in list_mia_distribution:
@@ -392,10 +398,13 @@ def parse_args():
     parser.add_argument("--mia_path", type=str, default="out/dataset_mia/EleutherAI/pythia-2.8b/arxiv")
     
     parser.add_argument("--batch_size", type=int, default=128)
+    parser.add_argument("--device", type=str, default=None)
     return parser.parse_args()
 
 if __name__ == "__main__":
     args = parse_args()
+    args.device = torch.device(args.device) if args.device else get_torch_device()
+    log_cuda_status("collection_mia")
 
     list_num_docs_per_dataset = [500, 400, 300, 200, 100, 90, 80, 70, 60, 50, 40, 30, 20, 10]
     for num_docs_per_dataset in list_num_docs_per_dataset:
@@ -407,8 +416,7 @@ if __name__ == "__main__":
                     random.seed(seed)
                     np.random.seed(seed)
                     torch.manual_seed(seed)
-                    torch.cuda.manual_seed(seed)
-                    torch.cuda.manual_seed_all(seed)
+                    seed_cuda(seed)
                     torch.backends.cudnn.deterministic = True
                     torch.backends.cudnn.benchmark = False
                     best_f1, best_pvalue, tpr, fpr, auc_roc, chunk_level_auc = run_dataset_inference_pvalues(args, num_docs_per_dataset, known_datasets) 

@@ -20,6 +20,8 @@ from sklearn.metrics import (classification_report, roc_auc_score,
                              roc_curve)
 from torch.utils.data import DataLoader, TensorDataset
 
+from scripts.device_utils import get_torch_device, log_cuda_status, seed_cuda
+
 
 # %%
 def combinations(list_items, num_combinations, num_groups):
@@ -67,7 +69,7 @@ def process_combination_mia_features(list_combinations_mia_features):
 import torch
 
 
-def train_model(model, train_loader, criterion, optimizer, num_epochs=100):
+def train_model(model, train_loader, criterion, optimizer, num_epochs=100, device=None):
     """
     Train the model using the training set.
 
@@ -81,10 +83,11 @@ def train_model(model, train_loader, criterion, optimizer, num_epochs=100):
     Returns:
     None
     """
+    device = device or get_torch_device()
     model.train()
     for epoch in range(num_epochs):
         for inputs, labels in train_loader:
-            inputs, labels = inputs.to('cuda'), labels.to('cuda')
+            inputs, labels = inputs.to(device), labels.to(device)
             outputs = model(inputs).squeeze(1)  # Squeeze the output to match the shape of labels
             loss = criterion(outputs, labels.float())  # Convert labels to float
             
@@ -97,7 +100,8 @@ def train_model(model, train_loader, criterion, optimizer, num_epochs=100):
 # %%
 
 
-def evaluate_model(model, eval_loader, threshold=0):
+def evaluate_model(model, eval_loader, threshold=0, device=None):
+    device = device or get_torch_device()
     model.eval()
     list_raw_scores = []
     list_labels = []
@@ -105,7 +109,7 @@ def evaluate_model(model, eval_loader, threshold=0):
         correct = 0
         total = 0
         for inputs, labels in eval_loader:
-            inputs, labels = inputs.to('cuda'), labels.to('cuda')
+            inputs, labels = inputs.to(device), labels.to(device)
             outputs = model(inputs)
             predicted = (outputs.squeeze() > threshold).float()  # Apply threshold to get binary predictions
             
@@ -125,16 +129,18 @@ def evaluate_model(model, eval_loader, threshold=0):
 # print(f'Accuracy: {accuracy:.4f} with threshold {threshold}')
 # print(f'ROC AUC: {roc_auc:.4f}')
 
-def get_raw_predictions(model, docs_features):
+def get_raw_predictions(model, docs_features, device=None):
     '''
     docs_features is a numpy array of shape (num_docs, num_features)
     '''
     model.eval()
+    device = device or get_torch_device()
     with torch.no_grad():
-        outputs = model(docs_features.to('cuda')).cpu().numpy()
+        outputs = model(docs_features.to(device)).cpu().numpy()
     return outputs
 
-def get_mia_scorer(A_members, A_non_members, eval_members, eval_non_members, batch_size):
+def get_mia_scorer(A_members, A_non_members, eval_members, eval_non_members, batch_size, device=None):
+    device = device or get_torch_device()
     # %%
     A_members = process_combination_mia_features([[x] for x in A_members])
     A_non_members = process_combination_mia_features([[x] for x in A_non_members])
@@ -160,13 +166,13 @@ def get_mia_scorer(A_members, A_non_members, eval_members, eval_non_members, bat
     hidden_size = input_size // 2
     output_size = 1  # membership score
 
-    model = nn.Linear(input_size, 1).to('cuda')
+    model = nn.Linear(input_size, 1).to(device)
 
     # %%
     # Step 4: Define the loss function and optimizer
     criterion = nn.BCEWithLogitsLoss()
     optimizer = optim.Adam(model.parameters(), lr=0.01)
-    train_model(model, train_loader, criterion, optimizer, num_epochs=100)
+    train_model(model, train_loader, criterion, optimizer, num_epochs=100, device=device)
 
     # %%
     # Chunk-level Evaluation
@@ -184,7 +190,7 @@ def get_mia_scorer(A_members, A_non_members, eval_members, eval_non_members, bat
     chunk_level_dataset = TensorDataset(chunk_eval_set, chunk_eval_labels)
     chunk_level_loader = DataLoader(chunk_level_dataset, batch_size=batch_size, shuffle=False)
 
-    accuracy, roc_auc_chunk = evaluate_model(model, chunk_level_loader, threshold=0)
+    accuracy, roc_auc_chunk = evaluate_model(model, chunk_level_loader, threshold=0, device=device)
     return model, roc_auc_chunk
 
 # %%
@@ -211,7 +217,8 @@ def convert_docs2tensors(docs):
     return tensors
 
 # %%
-def get_eval_scores(model, members_path, non_members_path):
+def get_eval_scores(model, members_path, non_members_path, device=None):
+    device = device or get_torch_device()
     with open(members_path) as f:
         eval_members = f.readlines()
         eval_members = [json.loads(x) for x in eval_members]
@@ -225,11 +232,11 @@ def get_eval_scores(model, members_path, non_members_path):
 
     eval_members_docs_scores = []
     for tensor in eval_members_tensor:
-        eval_members_docs_scores.append(get_raw_predictions(model, tensor))
+        eval_members_docs_scores.append(get_raw_predictions(model, tensor, device=device))
 
     eval_non_members_docs_scores = []
     for tensor in eval_non_members_tensor:
-        eval_non_members_docs_scores.append(get_raw_predictions(model, tensor))
+        eval_non_members_docs_scores.append(get_raw_predictions(model, tensor, device=device))
     
     return eval_members_docs_scores, eval_non_members_docs_scores
 
@@ -295,7 +302,8 @@ def clean_nan(mia_partition):
                 if np.isnan(value):
                     sent['pred'][mia] = 100000
 
-def run_mia(mia_path, training_set_size_per_class, known_datasets, batch_size):
+def run_mia(mia_path, training_set_size_per_class, known_datasets, batch_size, device=None):
+    device = device or get_torch_device()
     with open(os.path.join(mia_path, "mia_members.jsonl")) as f:
         mia_members = f.readlines()
         mia_members = [json.loads(x) for x in mia_members]
@@ -343,7 +351,7 @@ def run_mia(mia_path, training_set_size_per_class, known_datasets, batch_size):
 
     # %% [markdown]
     # # Step 1: Train Chunk-level Model
-    model, roc_auc_chunk = get_mia_scorer(A_members, A_non_members, eval_members, eval_non_members, batch_size)
+    model, roc_auc_chunk = get_mia_scorer(A_members, A_non_members, eval_members, eval_non_members, batch_size, device=device)
     print(f'Chunk-level ROC AUC: {roc_auc_chunk:.4f}')
     
     # %% [markdown]
@@ -355,11 +363,11 @@ def run_mia(mia_path, training_set_size_per_class, known_datasets, batch_size):
 
     eval_members_docs_scores = []
     for tensor in eval_members_tensor:
-        eval_members_docs_scores.append(get_raw_predictions(model, tensor))
+        eval_members_docs_scores.append(get_raw_predictions(model, tensor, device=device))
 
     eval_non_members_docs_scores = []
     for tensor in eval_non_members_tensor:
-        eval_non_members_docs_scores.append(get_raw_predictions(model, tensor))
+        eval_non_members_docs_scores.append(get_raw_predictions(model, tensor, device=device))
 
     
 
@@ -370,7 +378,7 @@ def run_mia(mia_path, training_set_size_per_class, known_datasets, batch_size):
     known_non_members_ = process_combination_mia_features([[x] for x in known_non_members])
     known_non_members_ = np.nan_to_num(known_non_members_, nan=0.0)
     known_non_members_tensor = torch.tensor(known_non_members_, dtype=torch.float32)
-    known_non_members_docs_scores = get_raw_predictions(model, known_non_members_tensor)
+    known_non_members_docs_scores = get_raw_predictions(model, known_non_members_tensor, device=device)
     known_non_members_docs_scores = np.array([x for l in known_non_members_docs_scores for x in l]).reshape(-1)
 
     ## Run Statistic Tests
@@ -390,8 +398,7 @@ def set_seed(seed):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    torch.cuda.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
+    seed_cuda(seed)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
 
@@ -402,10 +409,13 @@ def parse_args():
     parser.add_argument("--known_datasets", type=int, default=500)
     parser.add_argument("--batch_size", type=int, default=32)
     parser.add_argument("--base_path", type=str, default="results/doc_mia/EleutherAI")
+    parser.add_argument("--device", type=str, default=None)
     return parser.parse_args()
 
 if __name__ == "__main__":
     args = parse_args()
+    device = torch.device(args.device) if args.device else get_torch_device()
+    log_cuda_status("document_mia")
     # %%
     # generate 5 random seeds
     seeds = [random.randint(0, 100000) for _ in range(5)]
@@ -422,7 +432,7 @@ if __name__ == "__main__":
                     full_mia_path = os.path.join(dataset_path, f"sample_size_2000/{chunk_size}")
                     print(f"Running {full_mia_path}. Seed {seed}")
                     try:
-                        list_num_paragraphs, list_auc_roc, roc_auc_chunk, eval_set_size, avg_paragraphs = run_mia(full_mia_path, args.training_set_size_per_class, args.known_datasets, args.batch_size)
+                        list_num_paragraphs, list_auc_roc, roc_auc_chunk, eval_set_size, avg_paragraphs = run_mia(full_mia_path, args.training_set_size_per_class, args.known_datasets, args.batch_size, device=device)
                         df = pd.DataFrame({"num_paragraphs": list_num_paragraphs,
                                         "auc_roc": list_auc_roc,
                                         "roc_auc_chunk": [roc_auc_chunk]*len(list_num_paragraphs),

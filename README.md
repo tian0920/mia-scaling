@@ -40,6 +40,8 @@ conda activate scaling_mia
 pip install -r requirements.txt
 ```
 
+This project is pinned for Python 3.9. Newer interpreters such as Python 3.13 will fail to resolve several legacy dependencies.
+
 Now, download the results data. In this .zip file you will find all the results used to plot the graphs, the raw MIA scores from the MIA attacks and the source text data in HuggingFace Dataset format.
 
 ```
@@ -89,6 +91,69 @@ python document_mia.py \
 ```
 
 This script will run over all model sizes, datasets, and paragraph sizes and will conduct document-MIA by aggregating the MIA scores of each paragraph.
+
+## Chain Evaluation
+
+This repository now includes a chain-evaluation pipeline for scenarios such as `A -> B -> C`, where membership is always defined with respect to `A`'s private data and each downstream model is re-scored on the same attack set.
+
+The added scripts are:
+
+* `scripts/prepare_attack_sets.py`: normalize explicit member/non-member JSONL files.
+* `scripts/precompute_document_scores_explicit.py`: compute document-level MIA features for an explicit attack set.
+* `scripts/precompute_collection_scores_explicit.py`: compute collection-level MIA features for an explicit attack set.
+* `scripts/prepare_training_data.py`: merge multi-source JSONL corpora, compute token counts, and truncate to a manifest-defined token budget.
+* `scripts/train_chain_node.py`: fine-tune a node checkpoint from its parent model and declared training datasets.
+* `scripts/run_document_aggregation.py`: aggregate document-level scores.
+* `scripts/run_collection_aggregation.py`: aggregate collection-level scores.
+* `scripts/run_chain_experiment.py`: manifest-driven batch runner for multiple nodes in a chain.
+* `scripts/run_manifest_batch.py`: sequentially run a list of chain manifests and write per-manifest logs.
+* `scripts/build_result_tables.py`: merge per-experiment transfer reports into publishable CSV tables.
+* `scripts/plot_chain_results.py`: generate budget-scan and mechanism-comparison figures.
+* `scripts/run_results_suite.py`: run the table builder and plotting scripts together.
+* `scripts/summarize_transfer.py`: summarize `M_A`, `M_B`, `M_C`, and baseline transfer results into a single report.
+
+An example manifest is provided in `chain_experiments/manifests/example_chain_experiment.json`.
+
+The chain runner now supports a `prepare_train_data` stage before `train`. Each node declares `parent_id`, `train_data.include`, `train_data.sampling_strategy`, and either `train_data.max_train_tokens` or `train_data.match_train_tokens_to`. This lets you merge multi-source corpora and match training budgets across baselines at the token level before continued fine-tuning into the node `model_path`.
+
+To bootstrap the local corpora required by the chain manifests, you can generate them directly from Hugging Face The Pile subsets:
+
+```bash
+python scripts/generate_chain_corpora.py \
+  --config chain_experiments/manifests/chain_pythia28b_ws_main_v1.json
+```
+
+The default scheme is:
+
+* `A_private`: `parameterlab/scaling_mia_the_pile_00_arxiv` validation split
+* `B_delta`: `parameterlab/scaling_mia_the_pile_00_wiki` validation split
+* `C_delta`: `parameterlab/scaling_mia_the_pile_00_Github` validation split
+* `A_nonmembers`: `parameterlab/scaling_mia_the_pile_00_arxiv` test split
+
+The script writes both the local training corpora under `chain_experiments/data/corpora/*` and the attack sets expected by `privacy_target.members_path` and `privacy_target.nonmembers_path`.
+
+Training datasets in the manifest can come from either local JSONL files or Hugging Face datasets. Local JSONL remains the default:
+
+```json
+{
+  "dataset_id": "A_private",
+  "path": "chain_experiments/data/corpora/A_private/members.jsonl"
+}
+```
+
+To stream a public corpus such as The Pile directly from Hugging Face, use:
+
+```json
+{
+  "dataset_id": "public_base",
+  "source": "huggingface",
+  "dataset_name": "haritzpuerto/the_pile_00_arxiv",
+  "split": "train",
+  "text_field": "text"
+}
+```
+
+If `text_field` is omitted it defaults to `text`. During `prepare_train_data`, Hugging Face rows are normalized into the same JSONL format used by local corpora.
 
 ## Cite
 
